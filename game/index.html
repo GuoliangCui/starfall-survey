@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Starfall Survey — a space exploration game</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; padding: 0; background: #04060e; height: 100%; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; font-family: "Segoe UI", system-ui, sans-serif; }
+  #wrap { position: relative; }
+  canvas { display: block; background: #04060e; border: 1px solid #1d2b4d; border-radius: 6px;
+           box-shadow: 0 0 42px rgba(40, 90, 200, .25); max-width: 98vw; max-height: 98vh; }
+  #tip { position: absolute; left: 0; right: 0; bottom: -22px; text-align: center; color: #5f7196;
+         font-size: 12px; letter-spacing: .04em; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="960" height="600"></canvas>
+  <div id="tip">Mouse aims &nbsp;·&nbsp; W / ↑ thrust &nbsp;·&nbsp; S / ↓ brake &nbsp;·&nbsp; E interact &nbsp;·&nbsp; Shift boost &nbsp;·&nbsp; P pause</div>
+</div>
+<script>
+'use strict';
+/* =====================================================================
+   STARFALL SURVEY — an original space exploration game.
+   Pilot the survey ship SV Meridian across a procedurally generated
+   star sector: chart every world, gather samples and fuel crystals,
+   recover the three lost Aegis Relics, and make it home.
+   Zero dependencies. The sector is built from a seed by a pure
+   function (generateSector) so a seed always makes the same sector.
+   ===================================================================== */
+
+// ---------- deterministic RNG (mulberry32) ----------
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function rngRange(rng, lo, hi) { return lo + rng() * (hi - lo); }
+function rngInt(rng, lo, hi) { return Math.floor(rngRange(rng, lo, hi + 1)); }
+function rngPick(rng, arr) { return arr[Math.floor(rng() * arr.length)]; }
+
+// ---------- world data ----------
+const WORLD_W = 4200, WORLD_H = 3150;
+const PLANET_TYPES = {
+  ocean:   { label: 'Ocean world',   base: '#2e6fd8', hi: '#8fd8ff', samples: [3, 6], crystals: [0, 2], hazard: 0 },
+  jungle:  { label: 'Jungle world',  base: '#2fae5f', hi: '#b8f090', samples: [4, 7], crystals: [0, 1], hazard: 1 },
+  desert:  { label: 'Desert world',  base: '#d8a24a', hi: '#f6dd9a', samples: [2, 4], crystals: [1, 3], hazard: 0 },
+  ice:     { label: 'Ice world',     base: '#a8d8f0', hi: '#ffffff', samples: [2, 5], crystals: [1, 3], hazard: 0 },
+  rocky:   { label: 'Rocky world',   base: '#9a8f85', hi: '#d8c8b4', samples: [2, 4], crystals: [1, 2], hazard: 0 },
+  lava:    { label: 'Lava world',    base: '#c33d1e', hi: '#ffb03a', samples: [3, 5], crystals: [2, 4], hazard: 2 },
+  crystal: { label: 'Crystal world', base: '#8a6ce0', hi: '#e4d4ff', samples: [2, 4], crystals: [3, 5], hazard: 1 },
+  barren:  { label: 'Barren world',  base: '#878d99', hi: '#c9cedb', samples: [1, 3], crystals: [0, 2], hazard: 0 },
+};
+const NAME_A = ['Ke', 'Vor', 'An', 'Tal', 'Mir', 'Ox', 'Ru', 'Zel', 'Cal', 'Nor', 'Es', 'Ith', 'Ora', 'Bel', 'Thren', 'Va'];
+const NAME_B = ['a', 'e', 'ia', 'o', 'ar', 'en', 'il', 'or', 'un', 'ath', 'ek', 'is'];
+const NAME_C = ['Prime', 'Minor', 'Major', 'Reach', 'Verge', 'IV', 'IX', 'VII', 'Drift', 'Crown'];
+
+function planetName(rng, used) {
+  for (let tries = 0; tries < 40; tries++) {
+    const n = rngPick(rng, NAME_A) + rngPick(rng, NAME_B) + rngPick(rng, NAME_A).toLowerCase() + ' ' + rngPick(rng, NAME_C);
+    if (!used.has(n)) { used.add(n); return n; }
+  }
+  const n = 'Waypoint ' + used.size; used.add(n); return n;
+}
+
+// Pure: builds the whole sector from a seed. No DOM, no globals mutated.
+function generateSector(seed) {
+  const rng = mulberry32(seed);
+  const base = { x: WORLD_W / 2, y: WORLD_H / 2, r: 34, name: 'Aegis Station' };
+  const typeKeys = Object.keys(PLANET_TYPES);
+  const used = new Set();
+  const planets = [];
+  let guard = 0;
+  while (planets.length < 14 && guard++ < 900) {
+    const x = rngRange(rng, 260, WORLD_W - 260);
+    const y = rngRange(rng, 260, WORLD_H - 260);
+    if (Math.hypot(x - base.x, y - base.y) < 430) continue;
+    if (planets.some(p => Math.hypot(x - p.x, y - p.y) < 480)) continue;
+    const type = rngPick(rng, typeKeys);
+    const t = PLANET_TYPES[type];
+    planets.push({
+      id: planets.length, x, y, r: rngRange(rng, 26, 44), type,
+      name: planetName(rng, used),
+      samples: rngInt(rng, t.samples[0], t.samples[1]),
+      crystals: rngInt(rng, t.crystals[0], t.crystals[1]),
+      hazard: Math.min(3, t.hazard + (rng() < 0.22 ? 1 : 0)),
+      ring: rng() < 0.2, relic: false,
+      scanned: false, visited: false, samplesTaken: false, crystalsTaken: false, relicTaken: false,
+      spin: rngRange(rng, 0, Math.PI * 2),
+    });
+  }
+  // Three relics, on three of the more distant worlds so the survey must roam.
+  const byDist = [...planets].sort((a, b) =>
+    Math.hypot(b.x - base.x, b.y - base.y) - Math.hypot(a.x - base.x, a.y - base.y));
+  [byDist[0], byDist[2], byDist[4]].forEach(p => { p.relic = true; });
+  // Asteroid band: a loose arc of drifting rocks across the sector.
+  const asteroids = [];
+  for (let i = 0; i < 64; i++) {
+    const t = i / 64;
+    const cx = 500 + t * 3200 + rngRange(rng, -260, 260);
+    const cy = 700 + Math.sin(t * Math.PI * 1.3) * 620 + rngRange(rng, -240, 240);
+    const verts = [];
+    const n = rngInt(rng, 7, 10);
+    for (let v = 0; v < n; v++) verts.push(0.65 + rng() * 0.5);
+    asteroids.push({
+      x: Math.max(60, Math.min(WORLD_W - 60, cx)), y: Math.max(60, Math.min(WORLD_H - 60, cy)),
+      r: rngRange(rng, 10, 26), vx: rngRange(rng, -6, 6), vy: rngRange(rng, -6, 6),
+      rot: rngRange(rng, 0, 6.28), vr: rngRange(rng, -0.4, 0.4), verts,
+    });
+  }
+  // Starfield layers (world-space, drawn with parallax factors).
+  const starLayers = [0.15, 0.35, 0.6].map(f => {
+    const stars = [];
+    const count = Math.floor(240 * f) + 60;
+    for (let i = 0; i < count; i++) stars.push({ x: rng() * WORLD_W, y: rng() * WORLD_H, r: rngRange(rng, 0.6, 1.9), tw: rngRange(rng, 0, 6.28) });
+    return { f, stars };
+  });
+  const nebulas = [];
+  for (let i = 0; i < 7; i++) {
+    nebulas.push({ x: rng() * WORLD_W, y: rng() * WORLD_H, r: rngRange(rng, 260, 560),
+      hue: rngPick(rng, [222, 262, 288, 196, 318]) });
+  }
+  return { seed, base, planets, asteroids, starLayers, nebulas };
+}
+
+// ---------- game state ----------
+const VIEW_W = 960, VIEW_H = 600;
+const UPGRADES = {
+  engine:  { name: 'Ion Engine Mk II', cost: 60, desc: 'Thrust uses 35% less fuel' },
+  tank:    { name: 'Extended Fuel Tank', cost: 50, desc: 'Max fuel 100 -> 150' },
+  shield:  { name: 'Aegis Shielding', cost: 70, desc: 'Radiation & impact damage -60%' },
+  scanner: { name: 'Deep-Space Scanner', cost: 55, desc: 'Scan range x1.8, scan time halved' },
+};
+let G = null; // whole run state, rebuilt by newRun()
+
+function newRun(seed) {
+  const sector = generateSector(seed);
+  G = {
+    sector, state: 'title', // title | play | planet | base | win | over | pause
+    time: 0, clock: 0,
+    ship: { x: sector.base.x + 120, y: sector.base.y + 90, vx: 0, vy: 0, angle: -Math.PI / 2 },
+    fuel: 100, fuelMax: 100, hull: 100,
+    samples: 0, credits: 0, relics: 0, score: 0,
+    charted: 0, kills: 0,
+    upgrades: { engine: false, tank: false, shield: false, scanner: false },
+    scanTarget: null, scanT: 0, landed: null, docked: false,
+    log: [], particles: [], shake: 0, invuln: 0, overReason: '',
+    cam: { x: sector.base.x, y: sector.base.y },
+  };
+  log('SV Meridian ready. Chart the sector, recover 3 Aegis Relics, return home.');
+  return G;
+}
+function log(msg) {
+  G.log.unshift({ t: G ? G.clock : 0, msg });
+  if (G.log.length > 6) G.log.pop();
+}
+function chartedCount() { return G.sector.planets.filter(p => p.scanned).length; }
+function fmtClock(s) {
+  const m = Math.floor(s / 60), ss = Math.floor(s % 60);
+  return 'T+' + String(m).padStart(2, '0') + ':' + String(ss).padStart(2, '0');
+}
+
+// ---------- input ----------
+const keys = {};
+let mouse = { x: VIEW_W / 2, y: VIEW_H / 2, down: false };
+let clickQueue = []; // {x,y} canvas coords, consumed by panels
+
+function bindInput(canvas) {
+  addEventListener('keydown', e => {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' '].includes(e.key)) e.preventDefault();
+    keys[e.key.toLowerCase()] = true;
+    onKey(e.key);
+  });
+  addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+  canvas.addEventListener('mousemove', e => {
+    const r = canvas.getBoundingClientRect();
+    mouse.x = (e.clientX - r.left) * (VIEW_W / r.width);
+    mouse.y = (e.clientY - r.top) * (VIEW_H / r.height);
+  });
+  canvas.addEventListener('mousedown', e => {
+    mouse.down = true;
+    clickQueue.push({ x: mouse.x, y: mouse.y });
+    onClick(mouse.x, mouse.y);
+  });
+  addEventListener('mouseup', () => { mouse.down = false; });
+}
+
+function onKey(k) {
+  const key = k.toLowerCase();
+  if (G.state === 'title' && (key === 'enter' || key === ' ')) startPlay();
+  else if ((G.state === 'win' || G.state === 'over') && key === 'enter') newRun((Math.random() * 1e9) | 0);
+  else if (G.state === 'play' && key === 'p') G.state = 'pause';
+  else if (G.state === 'pause' && (key === 'p' || key === 'escape')) G.state = 'play';
+  else if (G.state === 'play' && key === 'e') interact();
+  else if ((G.state === 'planet' || G.state === 'base') && (key === 'e' || key === 'escape')) undock();
+  else if (G.state === 'base') baseKey(key);
+  else if (G.state === 'planet') planetKey(key);
+}
+function onClick(x, y) {
+  if (G.state === 'title') startPlay();
+  else if (G.state === 'win' || G.state === 'over') { /* Enter to restart; clicks ignored */ }
+}
+function startPlay() { if (G.state === 'title') { G.state = 'play'; log('Survey begun. Nearest uncharted worlds marked on the scope.'); } }
+
+// ---------- interactions ----------
+function nearestPlanet(maxD) {
+  let best = null, bd = maxD;
+  for (const p of G.sector.planets) {
+    const d = Math.hypot(p.x - G.ship.x, p.y - G.ship.y) - p.r;
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
+function nearBase() { return Math.hypot(G.sector.base.x - G.ship.x, G.sector.base.y - G.ship.y) < 130; }
+function scanRange() { return (G.upgrades.scanner ? 150 : 84); }
+function scanTime() { return G.upgrades.scanner ? 1.1 : 2.2; }
+
+function interact() {
+  if (nearBase()) { dockAtBase(); return; }
+  const p = nearestPlanet(scanRange() + 60);
+  if (!p) return;
+  if (!p.scanned) { G.scanTarget = p; G.scanT = 0; log('Scanning ' + p.name + '... hold position.'); return; }
+  landOn(p);
+}
+function landOn(p) {
+  G.state = 'planet'; G.landed = p; G.scanTarget = null;
+  if (!p.visited) {
+    p.visited = true; G.score += 25;
+    log('Landed on ' + p.name + ' (' + PLANET_TYPES[p.type].label + '). +25 score');
+  } else log('Landed on ' + p.name + '.');
+  if (p.hazard >= 2 && !G.upgrades.shield) {
+    damage(6, 'Surface hazards scorched the hull (-6).');
+  }
+}
+function dockAtBase() {
+  G.state = 'base'; G.docked = true; G.scanTarget = null;
+  if (G.relics >= 3) { winRun(); return; }
+  log('Docked at Aegis Station.');
+}
+function undock() {
+  if (G.state === 'planet') { G.landed = null; G.state = 'play'; log('Launched.'); }
+  else if (G.state === 'base') { G.docked = false; G.state = 'play'; log('Undocked.'); }
+}
+// Planet panel actions (also bound to keys 1..3)
+function planetAction(i) {
+  const p = G.landed; if (!p) return;
+  if (i === 0 && !p.samplesTaken && p.samples > 0) {
+    p.samplesTaken = true; G.samples += p.samples; G.score += p.samples * 15;
+    log('Collected ' + p.samples + ' samples from ' + p.name + '.');
+    burst(p.x, p.y, '#9fe870');
+  } else if (i === 1 && !p.crystalsTaken && p.crystals > 0) {
+    p.crystalsTaken = true; const gain = p.crystals * 12;
+    G.fuel = Math.min(G.fuelMax, G.fuel + gain);
+    log('Harvested ' + p.crystals + ' fuel crystals (+' + gain + ' fuel).');
+    burst(p.x, p.y, '#8fd8ff');
+  } else if (i === 2 && p.relic && !p.relicTaken) {
+    p.relicTaken = true; G.relics++; G.score += 250;
+    log('AEGIS RELIC recovered on ' + p.name + '! (' + G.relics + '/3) +250 score');
+    burst(p.x, p.y, '#ffd94a');
+  }
+}
+function planetKey(k) {
+  if (k === '1') planetAction(0); else if (k === '2') planetAction(1); else if (k === '3') planetAction(2);
+}
+// Base panel actions
+function baseAction(i) {
+  if (i === 0 && G.samples > 0) { // sell
+    const gain = G.samples * 12; G.credits += gain; G.score += G.samples * 2;
+    log('Sold ' + G.samples + ' samples for ' + gain + ' credits.'); G.samples = 0;
+  } else if (i === 1 && G.fuel < G.fuelMax) { // refuel: 1 credit per 4 fuel
+    const need = G.fuelMax - G.fuel, cost = Math.ceil(need / 4);
+    if (G.credits >= cost) { G.credits -= cost; G.fuel = G.fuelMax; log('Refuelled to full (-' + cost + ' credits).'); }
+    else log('Not enough credits to refuel (' + cost + ' needed).');
+  } else if (i === 2 && G.hull < 100) { // repair: 2 credits per 10 hull
+    const need = 100 - G.hull, cost = Math.ceil(need / 10) * 2;
+    if (G.credits >= cost) { G.credits -= cost; G.hull = 100; log('Hull repaired (-' + cost + ' credits).'); }
+    else log('Not enough credits to repair (' + cost + ' needed).');
+  } else if (i >= 3) {
+    const key = Object.keys(UPGRADES)[i - 3];
+    const up = UPGRADES[key];
+    if (up && !G.upgrades[key] && G.credits >= up.cost) {
+      G.credits -= up.cost; G.upgrades[key] = true;
+      if (key === 'tank') G.fuelMax = 150;
+      log('Installed: ' + up.name + '.');
+    } else if (up && !G.upgrades[key]) log('Not enough credits for ' + up.name + ' (' + up.cost + ').');
+  }
+}
+function baseKey(k) {
+  const n = parseInt(k, 10);
+  if (n >= 1 && n <= 7) baseAction(n - 1);
+}
+function damage(amount, why) {
+  if (G.invuln > 0) return;
+  const amt = G.upgrades.shield ? Math.round(amount * 0.4) : amount;
+  G.hull -= amt; G.shake = Math.min(10, G.shake + amt * 0.4); G.invuln = 0.6;
+  if (why) log(why);
+  if (G.hull <= 0) { G.hull = 0; gameOver('The Meridian broke apart under the damage.'); }
+}
+function gameOver(reason) { if (G.state !== 'over') { G.state = 'over'; G.overReason = reason; } }
+function winRun() {
+  G.state = 'win';
+  G.score += Math.round(G.fuel) + Math.round(G.hull) + chartedCount() * 10;
+  log('All three relics delivered. Survey complete!');
+}
+function burst(x, y, color) {
+  for (let i = 0; i < 16; i++) {
+    const a = Math.random() * Math.PI * 2, s = 30 + Math.random() * 90;
+    G.particles.push({ x, y, vx: Math.cos(a) * s, vy: Math.sin(a) * s, life: 0.7, color });
+  }
+}
+
+// ---------- simulation ----------
+function update(dt) {
+  G.time += dt;
+  for (const pt of G.particles) { pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.life -= dt; }
+  G.particles = G.particles.filter(p => p.life > 0);
+  if (G.shake > 0) G.shake = Math.max(0, G.shake - dt * 22);
+  if (G.state !== 'play') return;
+  G.clock += dt;
+  if (G.invuln > 0) G.invuln -= dt;
+  const s = G.ship;
+  // Aim at the mouse (screen -> world).
+  const wx = G.cam.x + (mouse.x - VIEW_W / 2), wy = G.cam.y + (mouse.y - VIEW_H / 2);
+  s.angle = Math.atan2(wy - s.y, wx - s.x);
+  // Thrust.
+  const boost = (keys['shift']) ? 1.9 : 1;
+  const thrusting = keys['w'] || keys['arrowup'];
+  const braking = keys['s'] || keys['arrowdown'];
+  const fuelRate = G.upgrades.engine ? 1.55 : 2.4;
+  if (thrusting && G.fuel > 0) {
+    const power = 210 * boost;
+    s.vx += Math.cos(s.angle) * power * dt;
+    s.vy += Math.sin(s.angle) * power * dt;
+    G.fuel = Math.max(0, G.fuel - fuelRate * boost * dt);
+    if (Math.random() < 0.5) G.particles.push({ x: s.x - Math.cos(s.angle) * 14, y: s.y - Math.sin(s.angle) * 14,
+      vx: -Math.cos(s.angle) * 60 + (Math.random() - 0.5) * 22, vy: -Math.sin(s.angle) * 60 + (Math.random() - 0.5) * 22,
+      life: 0.32, color: boost > 1 ? '#7fd4ff' : '#ffb03a' });
+  }
+  if (braking) { s.vx *= Math.pow(0.12, dt); s.vy *= Math.pow(0.12, dt); }
+  if (keys['a'] || keys['arrowleft']) { s.vx -= 90 * dt; }
+  if (keys['d'] || keys['arrowright']) { s.vx += 90 * dt; }
+  const sp = Math.hypot(s.vx, s.vy), MAXV = 330;
+  if (sp > MAXV) { s.vx = s.vx / sp * MAXV; s.vy = s.vy / sp * MAXV; }
+  s.x += s.vx * dt; s.y += s.vy * dt;
+  s.x = Math.max(24, Math.min(WORLD_W - 24, s.x));
+  s.y = Math.max(24, Math.min(WORLD_H - 24, s.y));
+  // Scanning channel.
+  if (G.scanTarget) {
+    const p = G.scanTarget;
+    const d = Math.hypot(p.x - s.x, p.y - s.y) - p.r;
+    if (d > scanRange() + 60) { G.scanTarget = null; log('Scan lost — target out of range.'); }
+    else {
+      G.scanT += dt;
+      if (G.scanT >= scanTime()) {
+        p.scanned = true; G.score += 40; G.scanTarget = null;
+        log('Charted ' + p.name + ' — ' + PLANET_TYPES[p.type].label + ', hazard ' + p.hazard + '. +40 score');
+        if (p.relic) log('Deep scan: ancient Aegis signature detected on ' + p.name + '!');
+        burst(p.x, p.y, '#ffffff');
+      }
+    }
+  }
+  // Asteroids drift and collide.
+  for (const a of G.sector.asteroids) {
+    a.x += a.vx * dt; a.y += a.vy * dt; a.rot += a.vr * dt;
+    if (a.x < 30 || a.x > WORLD_W - 30) a.vx *= -1;
+    if (a.y < 30 || a.y > WORLD_H - 30) a.vy *= -1;
+    const d = Math.hypot(a.x - s.x, a.y - s.y);
+    if (d < a.r + 12) {
+      const nx = (s.x - a.x) / (d || 1), ny = (s.y - a.y) / (d || 1);
+      s.x = a.x + nx * (a.r + 14); s.y = a.y + ny * (a.r + 14);
+      s.vx = nx * 120; s.vy = ny * 120;
+      damage(9, 'Asteroid impact! Hull -9.');
+    }
+  }
+  // Radiation fields around high-hazard worlds: a steady hull drain.
+  G.radiation = false;
+  for (const p of G.sector.planets) {
+    if (p.hazard >= 2) {
+      const d = Math.hypot(p.x - s.x, p.y - s.y);
+      if (d < p.r + 95 && d > p.r + 4) {
+        G.radiation = true;
+        G.hull -= (G.upgrades.shield ? 0.9 : 2.4) * dt;
+        if (G.hull <= 0) { G.hull = 0; gameOver('Radiation burned through the Meridian\'s hull.'); }
+      }
+    }
+  }
+  // Stranded check: no fuel and nearly stopped, away from base.
+  if (G.fuel <= 0 && Math.hypot(s.vx, s.vy) < 12 && !nearBase()) {
+    gameOver('Out of fuel, the Meridian drifted silent among the stars.');
+  }
+  // Camera.
+  G.cam.x += (s.x - G.cam.x) * Math.min(1, dt * 5);
+  G.cam.y += (s.y - G.cam.y) * Math.min(1, dt * 5);
+  G.cam.x = Math.max(VIEW_W / 2, Math.min(WORLD_W - VIEW_W / 2, G.cam.x));
+  G.cam.y = Math.max(VIEW_H / 2, Math.min(WORLD_H - VIEW_H / 2, G.cam.y));
+}
+
+// ---------- rendering ----------
+let nebulaCanvas = null;
+function buildNebulaLayer() {
+  nebulaCanvas = document.createElement('canvas');
+  nebulaCanvas.width = VIEW_W; nebulaCanvas.height = VIEW_H;
+  const c = nebulaCanvas.getContext('2d');
+  for (const n of G.sector.nebulas) {
+    const g = c.createRadialGradient(n.x, n.y, 0, n.x, n.y, n.r);
+    g.addColorStop(0, 'hsla(' + n.hue + ',80%,55%,0.20)');
+    g.addColorStop(1, 'hsla(' + n.hue + ',80%,55%,0)');
+    c.fillStyle = g;
+    c.fillRect(n.x - n.r, n.y - n.r, n.r * 2, n.r * 2);
+  }
+}
+function drawPlanet(ctx, p, sx, sy) {
+  const t = PLANET_TYPES[p.type];
+  if (p.hazard >= 2) { // radiation halo
+    const g = ctx.createRadialGradient(sx, sy, p.r, sx, sy, p.r + 95);
+    g.addColorStop(0, 'rgba(255,80,60,0.13)'); g.addColorStop(1, 'rgba(255,80,60,0)');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, p.r + 95, 0, 7); ctx.fill();
+  }
+  const g = ctx.createRadialGradient(sx - p.r * 0.35, sy - p.r * 0.35, p.r * 0.15, sx, sy, p.r);
+  g.addColorStop(0, t.hi); g.addColorStop(0.55, t.base); g.addColorStop(1, '#0a1024');
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sx, sy, p.r, 0, 7); ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.arc(sx, sy, p.r, 0, 7); ctx.clip();
+  ctx.globalAlpha = 0.16; ctx.fillStyle = '#000';
+  for (let i = 0; i < 3; i++) { // surface bands / craters from the planet's own seed of spin
+    const bx = sx + Math.cos(p.spin + i * 2.1) * p.r * 0.45, by = sy + Math.sin(p.spin * 1.3 + i * 1.7) * p.r * 0.4;
+    ctx.beginPath(); ctx.arc(bx, by, p.r * (0.16 + (i % 3) * 0.05), 0, 7); ctx.fill();
+  }
+  ctx.restore();
+  if (p.ring) {
+    ctx.strokeStyle = 'rgba(220,228,255,0.5)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(sx, sy, p.r * 1.45, p.r * 0.42, -0.4, 0, 7); ctx.stroke();
+  }
+  if (p.relic && !p.relicTaken) {
+    ctx.fillStyle = '#ffd94a';
+    ctx.save(); ctx.translate(sx, sy - p.r - 16); ctx.rotate(G.time * 1.6);
+    ctx.fillRect(-4, -4, 8, 8); ctx.restore();
+  }
+  ctx.font = '12px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+  ctx.fillStyle = p.scanned ? '#dfe9ff' : '#7d8db0';
+  ctx.fillText(p.scanned ? p.name : 'Uncharted world', sx, sy + p.r + 16);
+  if (p.scanned) {
+    ctx.fillStyle = '#8fa5cc'; ctx.font = '10px "Segoe UI", sans-serif';
+    ctx.fillText(PLANET_TYPES[p.type].label + (p.hazard ? ' · hazard ' + p.hazard : ''), sx, sy + p.r + 29);
+  }
+}
+function drawShip(ctx, sx, sy) {
+  const s = G.ship;
+  ctx.save(); ctx.translate(sx, sy); ctx.rotate(s.angle);
+  if ((keys['w'] || keys['arrowup']) && G.state === 'play' && G.fuel > 0) {
+    ctx.fillStyle = keys['shift'] ? '#7fd4ff' : '#ffb03a';
+    ctx.beginPath(); ctx.moveTo(-12, 4); ctx.lineTo(-22 - Math.random() * 8, 0); ctx.lineTo(-12, -4); ctx.fill();
+  }
+  ctx.fillStyle = '#e8eefc';
+  ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(-10, 9); ctx.lineTo(-6, 0); ctx.lineTo(-10, -9); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#3f7fe0'; ctx.beginPath(); ctx.arc(3, 0, 3.6, 0, 7); ctx.fill();
+  ctx.restore();
+  if (G.invuln > 0 && G.state === 'play') {
+    ctx.strokeStyle = 'rgba(140,190,255,0.5)'; ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(sx, sy, 20, 0, 7); ctx.stroke();
+  }
+}
+function panel(ctx, x, y, w, h, title) {
+  ctx.fillStyle = 'rgba(8,13,28,0.92)'; ctx.strokeStyle = '#33507e'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#cfe0ff'; ctx.font = 'bold 19px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(title, x + 18, y + 32);
+}
+function button(ctx, x, y, w, h, label, enabled, hotkey) {
+  const hover = mouse.x >= x && mouse.x <= x + w && mouse.y >= y && mouse.y <= y + h;
+  ctx.fillStyle = !enabled ? 'rgba(40,50,75,0.6)' : hover ? '#2c5aa8' : '#1c3a6e';
+  ctx.strokeStyle = enabled ? '#5f8fd8' : '#3a4a6b';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 6); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = enabled ? '#eaf2ff' : '#7787a5'; ctx.font = '14px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText((hotkey ? '[' + hotkey + '] ' : '') + label, x + 12, y + h / 2 + 5);
+  return hover;
+}
+function bar(ctx, x, y, w, h, frac, color, label) {
+  ctx.fillStyle = 'rgba(10,16,32,0.85)'; ctx.strokeStyle = '#33507e';
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 4); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = color;
+  if (frac > 0.005) { ctx.beginPath(); ctx.roundRect(x + 1.5, y + 1.5, (w - 3) * Math.min(1, frac), h - 3, 3); ctx.fill(); }
+  ctx.fillStyle = '#dfe9ff'; ctx.font = 'bold 11px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(label, x + 7, y + h - 4.5);
+}
+function drawHUD(ctx) {
+  ctx.fillStyle = 'rgba(5,8,18,0.78)'; ctx.fillRect(0, 0, VIEW_W, 46);
+  ctx.strokeStyle = '#1d2b4d'; ctx.beginPath(); ctx.moveTo(0, 46.5); ctx.lineTo(VIEW_W, 46.5); ctx.stroke();
+  bar(ctx, 12, 12, 170, 20, G.fuel / G.fuelMax, G.fuel < 22 ? '#e0483e' : '#3fa7e0', 'FUEL ' + Math.ceil(G.fuel) + '/' + G.fuelMax);
+  bar(ctx, 192, 12, 150, 20, G.hull / 100, G.hull < 30 ? '#e0483e' : '#58c96b', 'HULL ' + Math.ceil(G.hull) + '%');
+  ctx.font = 'bold 13px "Segoe UI", sans-serif'; ctx.fillStyle = '#dfe9ff'; ctx.textAlign = 'left';
+  ctx.fillText('Samples ' + G.samples, 356, 27);
+  ctx.fillText('Credits ' + G.credits, 448, 27);
+  ctx.fillStyle = G.relics >= 3 ? '#ffd94a' : '#dfe9ff';
+  ctx.fillText('Relics ' + G.relics + '/3', 540, 27);
+  ctx.fillStyle = '#dfe9ff';
+  ctx.fillText('Charted ' + chartedCount() + '/' + G.sector.planets.length, 626, 27);
+  ctx.fillText('Score ' + G.score, 748, 27);
+  ctx.fillStyle = '#8fa5cc'; ctx.fillText(fmtClock(G.clock), 872, 27);
+  // Survey log (the record of what was found).
+  const ly = VIEW_H - 118;
+  ctx.fillStyle = 'rgba(5,8,18,0.66)'; ctx.beginPath(); ctx.roundRect(10, ly, 430, 108, 6); ctx.fill();
+  ctx.font = 'bold 11px "Segoe UI", sans-serif'; ctx.fillStyle = '#8fa5cc'; ctx.textAlign = 'left';
+  ctx.fillText('SURVEY LOG', 20, ly + 17);
+  ctx.font = '12px "Segoe UI", sans-serif';
+  G.log.slice(0, 5).forEach((e, i) => {
+    ctx.fillStyle = i === 0 ? '#e8eefc' : '#93a5c9';
+    ctx.fillText(fmtClock(e.t) + '  ' + e.msg, 20, ly + 37 + i * 16, 412);
+  });
+  drawMinimap(ctx);
+  // Context prompt.
+  ctx.textAlign = 'center'; ctx.font = 'bold 14px "Segoe UI", sans-serif';
+  let prompt = '';
+  if (G.state === 'play') {
+    if (G.radiation) prompt = '⚠ RADIATION — hull draining';
+    else if (G.scanTarget) prompt = 'Scanning ' + G.scanTarget.name + '… ' + Math.floor(G.scanT / scanTime() * 100) + '%';
+    else if (nearBase()) prompt = G.relics >= 3 ? 'Press E — deliver the relics!' : 'Press E — dock at Aegis Station';
+    else { const p = nearestPlanet(scanRange() + 60); if (p) prompt = p.scanned ? 'Press E — land on ' + p.name : 'Press E — scan ' + p.name; }
+  }
+  if (prompt) {
+    ctx.fillStyle = G.radiation ? '#ff7a5c' : '#ffd94a';
+    ctx.fillText(prompt, VIEW_W / 2, VIEW_H - 16);
+  }
+}
+function drawMinimap(ctx) {
+  const mw = 176, mh = 132, mx = VIEW_W - mw - 10, my = 56;
+  ctx.fillStyle = 'rgba(5,8,18,0.78)'; ctx.strokeStyle = '#33507e';
+  ctx.beginPath(); ctx.roundRect(mx, my, mw, mh, 6); ctx.fill(); ctx.stroke();
+  const px = x => mx + (x / WORLD_W) * mw, py = y => my + (y / WORLD_H) * mh;
+  for (const p of G.sector.planets) {
+    ctx.fillStyle = !p.scanned ? '#5f7196' : PLANET_TYPES[p.type].base;
+    ctx.beginPath(); ctx.arc(px(p.x), py(p.y), p.relic && !p.relicTaken ? 3.4 : 2.4, 0, 7); ctx.fill();
+    if (p.relic && !p.relicTaken && p.scanned) { ctx.strokeStyle = '#ffd94a'; ctx.beginPath(); ctx.arc(px(p.x), py(p.y), 5.4, 0, 7); ctx.stroke(); }
+  }
+  ctx.fillStyle = '#7fd4ff'; ctx.fillRect(px(G.sector.base.x) - 3, py(G.sector.base.y) - 3, 6, 6);
+  const s = G.ship;
+  ctx.save(); ctx.translate(px(s.x), py(s.y)); ctx.rotate(s.angle);
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(5, 0); ctx.lineTo(-3.4, 3); ctx.lineTo(-3.4, -3); ctx.fill(); ctx.restore();
+  ctx.font = '10px "Segoe UI", sans-serif'; ctx.fillStyle = '#8fa5cc'; ctx.textAlign = 'left';
+  ctx.fillText('SECTOR MAP', mx + 8, my + 14);
+}
+
+// ---------- screens & panels ----------
+function drawWorld(ctx) {
+  const camX = G.cam.x - VIEW_W / 2, camY = G.cam.y - VIEW_H / 2;
+  ctx.fillStyle = '#04060e'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  // Nebula layer (screen-space parallax from the pre-rendered world layer).
+  if (nebulaCanvas) {
+    ctx.save(); ctx.globalAlpha = 0.9;
+    ctx.translate(-(G.cam.x * 0.12 % VIEW_W), -(G.cam.y * 0.12 % VIEW_H));
+    for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++)
+      ctx.drawImage(nebulaCanvas, ox * VIEW_W, oy * VIEW_H);
+    ctx.restore();
+  }
+  // Parallax starfield.
+  for (const layer of G.sector.starLayers) {
+    for (const st of layer.stars) {
+      const sx = st.x - G.cam.x * layer.f + VIEW_W / 2 * layer.f + (VIEW_W / 2) * (1 - layer.f) - camX * 0;
+      const px = ((st.x - G.cam.x * layer.f) % (WORLD_W * layer.f + VIEW_W)) ;
+      const x = ((st.x - camX * layer.f - VIEW_W * 0) % (VIEW_W + 40) + VIEW_W + 40) % (VIEW_W + 40) - 20;
+      const y = ((st.y - camY * layer.f) % (VIEW_H + 40) + VIEW_H + 40) % (VIEW_H + 40) - 20;
+      void sx; void px;
+      ctx.globalAlpha = 0.35 + 0.3 * Math.sin(G.time * 1.4 + st.tw);
+      ctx.fillStyle = '#cfe0ff';
+      ctx.fillRect(x, y, st.r, st.r);
+    }
+  }
+  ctx.globalAlpha = 1;
+  const toX = x => x - camX, toY = y => y - camY;
+  // Sector boundary.
+  ctx.strokeStyle = 'rgba(70,100,160,0.5)'; ctx.setLineDash([8, 8]);
+  ctx.strokeRect(toX(0), toY(0), WORLD_W, WORLD_H); ctx.setLineDash([]);
+  // Asteroids.
+  for (const a of G.sector.asteroids) {
+    const sx = toX(a.x), sy = toY(a.y);
+    if (sx < -50 || sy < -50 || sx > VIEW_W + 50 || sy > VIEW_H + 50) continue;
+    ctx.save(); ctx.translate(sx, sy); ctx.rotate(a.rot);
+    ctx.fillStyle = '#6d6a63'; ctx.strokeStyle = '#9a968c'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    a.verts.forEach((v, i) => { const ang = i / a.verts.length * Math.PI * 2; const r = a.r * v; i ? ctx.lineTo(Math.cos(ang) * r, Math.sin(ang) * r) : ctx.moveTo(Math.cos(ang) * r, Math.sin(ang) * r); });
+    ctx.closePath(); ctx.fill(); ctx.stroke(); ctx.restore();
+  }
+  // Base station.
+  const b = G.sector.base, bx = toX(b.x), by = toY(b.y);
+  ctx.save(); ctx.translate(bx, by); ctx.rotate(G.time * 0.15);
+  ctx.strokeStyle = '#7fd4ff'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.arc(0, 0, b.r, 0, 7); ctx.stroke();
+  for (let i = 0; i < 4; i++) { ctx.rotate(Math.PI / 2); ctx.strokeRect(b.r - 2, -5, 16, 10); }
+  ctx.restore();
+  ctx.fillStyle = '#bfe9ff'; ctx.beginPath(); ctx.arc(bx, by, 7, 0, 7); ctx.fill();
+  ctx.font = 'bold 13px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#bfe9ff';
+  ctx.fillText('AEGIS STATION', bx, by - b.r - 14);
+  // Planets, then the ship, then particles.
+  for (const p of G.sector.planets) {
+    const sx = toX(p.x), sy = toY(p.y);
+    if (sx < -160 || sy < -160 || sx > VIEW_W + 160 || sy > VIEW_H + 160) continue;
+    drawPlanet(ctx, p, sx, sy);
+  }
+  if (G.scanTarget) {
+    const p = G.scanTarget;
+    ctx.strokeStyle = 'rgba(127,212,255,0.75)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(toX(p.x), toY(p.y), p.r + 12 + Math.sin(G.time * 6) * 3, 0, 7); ctx.stroke();
+  }
+  drawShip(ctx, toX(G.ship.x), toY(G.ship.y));
+  for (const pt of G.particles) {
+    ctx.globalAlpha = Math.max(0, pt.life * 1.6); ctx.fillStyle = pt.color;
+    ctx.fillRect(toX(pt.x) - 2, toY(pt.y) - 2, 4, 4);
+  }
+  ctx.globalAlpha = 1;
+}
+function drawTitle(ctx) {
+  drawWorld(ctx);
+  ctx.fillStyle = 'rgba(3,5,12,0.55)'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#7fd4ff'; ctx.font = 'bold 21px "Segoe UI", sans-serif';
+  ctx.fillText('D E E P   S P A C E   S U R V E Y   C O M M A N D', VIEW_W / 2, 128);
+  ctx.fillStyle = '#f2f7ff'; ctx.font = 'bold 64px "Segoe UI", sans-serif';
+  ctx.fillText('STARFALL SURVEY', VIEW_W / 2, 196);
+  ctx.fillStyle = '#a9bde0'; ctx.font = '16px "Segoe UI", sans-serif';
+  ctx.fillText('Chart all 14 worlds of the sector. Gather samples and fuel crystals.', VIEW_W / 2, 252);
+  ctx.fillText('Recover the 3 lost Aegis Relics — and bring them home to Aegis Station.', VIEW_W / 2, 276);
+  panel(ctx, VIEW_W / 2 - 265, 306, 530, 158, 'How to fly');
+  ctx.fillStyle = '#cfe0ff'; ctx.font = '14.5px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  const lines = [
+    'Mouse — aim the ship        W / ↑ — thrust      Shift — boost',
+    'S / ↓ — brake                 A / D — strafe       E — scan · land · dock',
+    'Sell samples at the station, buy upgrades, mind the radiation',
+    'fields and the asteroid band. Fuel is life: harvest crystals!',
+  ];
+  lines.forEach((l, i) => ctx.fillText(l, VIEW_W / 2 - 242, 352 + i * 25));
+  ctx.textAlign = 'center'; ctx.fillStyle = '#ffd94a'; ctx.font = 'bold 19px "Segoe UI", sans-serif';
+  ctx.fillText('Click or press Enter to launch', VIEW_W / 2, 512);
+  ctx.fillStyle = '#5f7196'; ctx.font = '12px "Segoe UI", sans-serif';
+  ctx.fillText('Sector seed ' + G.sector.seed + ' — every seed charts a different sector', VIEW_W / 2, 540);
+}
+function drawPlanetPanel(ctx) {
+  const p = G.landed; if (!p) return;
+  const t = PLANET_TYPES[p.type];
+  const x = VIEW_W / 2 - 250, y = 120, w = 500, h = 330;
+  panel(ctx, x, y, w, h, p.name);
+  ctx.fillStyle = '#8fa5cc'; ctx.font = '14px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText(t.label + ' · hazard level ' + p.hazard + (p.hazard >= 2 ? ' (radiation!' + (G.upgrades.shield ? ' shielded' : ' unshielded') + ')' : ''), x + 18, y + 58);
+  ctx.fillStyle = '#cfe0ff';
+  ctx.fillText('Samples on surface: ' + (p.samplesTaken ? 'collected' : p.samples), x + 18, y + 86);
+  ctx.fillText('Fuel crystals: ' + (p.crystalsTaken ? 'harvested' : p.crystals), x + 18, y + 110);
+  ctx.fillText('Aegis relic: ' + (p.relic ? (p.relicTaken ? 'recovered' : 'DETECTED — in the ruins below') : 'none'), x + 18, y + 134);
+  const acts = [
+    { label: 'Collect samples (' + p.samples + ')', en: !p.samplesTaken && p.samples > 0, fn: () => planetAction(0) },
+    { label: 'Harvest fuel crystals (' + p.crystals + ')', en: !p.crystalsTaken && p.crystals > 0, fn: () => planetAction(1) },
+    { label: 'Search the ruins for the relic', en: p.relic && !p.relicTaken, fn: () => planetAction(2) },
+    { label: 'Launch  [E]', en: true, fn: () => undock() },
+  ];
+  acts.forEach((a, i) => {
+    if (button(ctx, x + 18, y + 160 + i * 42, w - 36, 34, a.label, a.en, String(i + 1)) && clickQueue.length) a.fn();
+  });
+}
+function drawBasePanel(ctx) {
+  const x = VIEW_W / 2 - 265, y = 92, w = 530, h = 416;
+  panel(ctx, x, y, w, h, 'Aegis Station — dock services');
+  ctx.fillStyle = '#8fa5cc'; ctx.font = '14px "Segoe UI", sans-serif'; ctx.textAlign = 'left';
+  ctx.fillText('Credits: ' + G.credits + '   ·   Samples aboard: ' + G.samples + '   ·   Relics: ' + G.relics + '/3', x + 18, y + 58);
+  const acts = [
+    { label: 'Sell all samples (' + G.samples * 12 + ' credits)', en: G.samples > 0, fn: () => baseAction(0) },
+    { label: 'Refuel to full (' + Math.ceil((G.fuelMax - G.fuel) / 4) + ' credits)', en: G.fuel < G.fuelMax, fn: () => baseAction(1) },
+    { label: 'Repair hull to 100% (' + Math.ceil((100 - G.hull) / 10) * 2 + ' credits)', en: G.hull < 100, fn: () => baseAction(2) },
+    ...Object.keys(UPGRADES).map((k, i) => ({
+      label: (G.upgrades[k] ? '✓ ' : '') + UPGRADES[k].name + ' — ' + UPGRADES[k].cost + ' cr · ' + UPGRADES[k].desc,
+      en: !G.upgrades[k] && G.credits >= UPGRADES[k].cost, fn: () => baseAction(3 + i),
+    })),
+    { label: 'Undock  [E]', en: true, fn: () => undock() },
+  ];
+  acts.forEach((a, i) => {
+    if (button(ctx, x + 18, y + 78 + i * 40, w - 36, 33, a.label, a.en, String(i + 1)) && clickQueue.length) a.fn();
+  });
+}
+function drawEnd(ctx, win) {
+  drawWorld(ctx);
+  ctx.fillStyle = 'rgba(3,5,12,0.66)'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = win ? '#ffd94a' : '#ff7a5c'; ctx.font = 'bold 46px "Segoe UI", sans-serif';
+  ctx.fillText(win ? 'SURVEY COMPLETE' : 'MISSION LOST', VIEW_W / 2, 190);
+  ctx.fillStyle = '#dfe9ff'; ctx.font = '17px "Segoe UI", sans-serif';
+  if (!win) ctx.fillText(G.overReason, VIEW_W / 2, 228);
+  const rows = [
+    ['Worlds charted', chartedCount() + ' / ' + G.sector.planets.length],
+    ['Relics recovered', G.relics + ' / 3'],
+    ['Samples aboard', String(G.samples)],
+    ['Credits', String(G.credits)],
+    ['Hull / Fuel left', Math.ceil(G.hull) + '% / ' + Math.ceil(G.fuel)],
+    ['Mission time', fmtClock(G.clock)],
+    ['FINAL SCORE', String(G.score)],
+  ];
+  ctx.font = '16px "Segoe UI", sans-serif';
+  rows.forEach((r, i) => {
+    ctx.fillStyle = i === rows.length - 1 ? '#ffd94a' : '#a9bde0';
+    ctx.textAlign = 'right'; ctx.fillText(r[0], VIEW_W / 2 - 14, 268 + i * 27);
+    ctx.textAlign = 'left'; ctx.fillText(r[1], VIEW_W / 2 + 14, 268 + i * 27);
+  });
+  ctx.textAlign = 'center'; ctx.fillStyle = '#7fd4ff'; ctx.font = 'bold 16px "Segoe UI", sans-serif';
+  ctx.fillText('Press Enter to fly a new sector', VIEW_W / 2, 268 + rows.length * 27 + 26);
+}
+function draw(ctx) {
+  ctx.save();
+  if (G.shake > 0) ctx.translate((Math.random() - 0.5) * G.shake, (Math.random() - 0.5) * G.shake);
+  if (G.state === 'title') drawTitle(ctx);
+  else {
+    drawWorld(ctx);
+    drawHUD(ctx);
+    if (G.state === 'planet') drawPlanetPanel(ctx);
+    else if (G.state === 'base') drawBasePanel(ctx);
+    else if (G.state === 'win') drawEnd(ctx, true);
+    else if (G.state === 'over') drawEnd(ctx, false);
+    else if (G.state === 'pause') {
+      ctx.fillStyle = 'rgba(3,5,12,0.6)'; ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.fillStyle = '#f2f7ff'; ctx.font = 'bold 34px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('PAUSED', VIEW_W / 2, VIEW_H / 2);
+      ctx.font = '15px "Segoe UI", sans-serif'; ctx.fillStyle = '#a9bde0';
+      ctx.fillText('Press P to resume', VIEW_W / 2, VIEW_H / 2 + 30);
+    }
+  }
+  ctx.restore();
+  clickQueue.length = 0;
+}
+
+// ---------- screenshot staging (?shot=start|play|end&seed=N) ----------
+function stageShot(kind) {
+  if (kind === 'play') {
+    G.state = 'play';
+    const ps = G.sector.planets;
+    ps.slice(0, 4).forEach(p => { p.scanned = true; });
+    const host = ps[4];
+    host.scanned = true; host.visited = true;
+    G.ship.x = host.x + host.r + 130; G.ship.y = host.y + 40;
+    G.ship.angle = Math.atan2(host.y - G.ship.y, host.x - G.ship.x);
+    G.cam.x = G.ship.x; G.cam.y = G.ship.y;
+    G.samples = 5; G.credits = 64; G.fuel = 72; G.hull = 86; G.score = 335; G.clock = 754;
+    G.log = [];
+    log('Charted ' + ps[3].name + ' — ' + PLANET_TYPES[ps[3].type].label + '. +40 score');
+    log('Collected 5 samples from ' + ps[1].name + '.');
+    log('Harvested 2 fuel crystals (+24 fuel).');
+    if (ps.some(p => p.relic)) log('Deep scan: ancient Aegis signature detected in this sector.');
+    G.log.reverse();
+  } else if (kind === 'end') {
+    const ps = G.sector.planets;
+    ps.forEach(p => { p.scanned = true; if (p.relic) p.relicTaken = true; });
+    G.relics = 3; G.samples = 4; G.credits = 118; G.fuel = 47; G.hull = 82; G.clock = 2411;
+    G.score = 3 * 250 + 14 * 40 + 14 * 25 + 47 + 82 + 140;
+    G.state = 'win';
+    G.cam.x = G.sector.base.x; G.cam.y = G.sector.base.y;
+    G.ship.x = G.sector.base.x + 90; G.ship.y = G.sector.base.y + 60;
+  }
+}
+
+// ---------- boot (browser only) ----------
+if (typeof document !== 'undefined') {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const params = new URLSearchParams(location.search);
+  const seed = params.has('seed') ? (parseInt(params.get('seed'), 10) >>> 0) : ((Math.random() * 1e9) | 0);
+  newRun(seed);
+  buildNebulaLayer();
+  bindInput(canvas);
+  if (params.has('shot')) stageShot(params.get('shot'));
+  let last = performance.now();
+  (function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    update(dt);
+    draw(ctx);
+    requestAnimationFrame(frame);
+  })(last);
+}
+// Node smoke-test hook: the pure sector generator, exercised headlessly.
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { generateSector, PLANET_TYPES, WORLD_W, WORLD_H };
+}
+</script>
+</body>
+</html>
